@@ -124,7 +124,7 @@ mod tests {
         let allowlist = BehaviorAllowlistConfig::default();
 
         assert_eq!(
-            detect_new_connections(&[candidate.clone()], &baseline, &allowlist),
+            detect_new_connections(std::slice::from_ref(&candidate), &baseline, &allowlist),
             vec![candidate.clone()]
         );
         baseline.add_connection(&candidate);
@@ -153,7 +153,7 @@ mod tests {
         let allowlist = BehaviorAllowlistConfig::default();
 
         assert_eq!(
-            state.detect_new(&[candidate.clone()], &allowlist, true),
+            state.detect_new(std::slice::from_ref(&candidate), &allowlist, true),
             vec![candidate.clone()]
         );
         assert!(state.detect_new(&[candidate], &allowlist, true).is_empty());

@@ -281,12 +281,50 @@ fn parse_ipv6(value: &str) -> Option<String> {
         bytes[index] = u8::from_str_radix(hex, 16).ok()?;
     }
 
-    #[allow(clippy::chunks_exact_to_as_chunks)]
-    for chunk in bytes.chunks_exact_mut(4) {
-        chunk.reverse();
+    // Each 32-bit word is printed in host byte order; restore network order word by word.
+    for start in (0..bytes.len()).step_by(4) {
+        bytes[start..start + 4].reverse();
     }
 
     Some(Ipv6Addr::from(bytes).to_string())
+}
+
+#[cfg(test)]
+mod ipv6_tests {
+    use super::parse_ipv6;
+
+    // /proc/net/tcp6 prints each 32-bit word of the address in host (little-endian) byte order.
+    #[test]
+    fn parses_loopback() {
+        assert_eq!(
+            parse_ipv6("00000000000000000000000001000000").as_deref(),
+            Some("::1")
+        );
+    }
+
+    #[test]
+    fn parses_link_local() {
+        assert_eq!(
+            parse_ipv6("000080FE000000000000000001000000").as_deref(),
+            Some("fe80::1")
+        );
+    }
+
+    #[test]
+    fn parses_ipv4_mapped() {
+        assert_eq!(
+            parse_ipv6("0000000000000000FFFF00000100007F").as_deref(),
+            Some("::ffff:127.0.0.1")
+        );
+    }
+
+    #[test]
+    fn rejects_malformed_input() {
+        assert_eq!(parse_ipv6(""), None);
+        assert_eq!(parse_ipv6("0000000000000000000000000100000"), None);
+        assert_eq!(parse_ipv6("0000000000000000000000000100000G"), None);
+        assert_eq!(parse_ipv6("000000000000000000000000010000000"), None);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -551,7 +589,7 @@ mod tests {
    1: 0100007F:1F90 00000000:0000 01 00000000:00000000 00:00000000 00000000  1000        0 99999 1 0000000000000000 100 0 0 10 0
 ";
 
-        let sockets = parse_proc_net_sockets(&raw, "tcp", true, &owners);
+        let sockets = parse_proc_net_sockets(raw, "tcp", true, &owners);
 
         assert_eq!(sockets.len(), 1);
         assert_eq!(sockets[0].local_address, "0.0.0.0");
@@ -571,7 +609,7 @@ mod tests {
    0: 0100007F:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000   102        0 2222 2 0000000000000000 0
 ";
 
-        let sockets = parse_proc_net_sockets(&raw, "udp", false, &owners);
+        let sockets = parse_proc_net_sockets(raw, "udp", false, &owners);
 
         assert_eq!(sockets.len(), 1);
         assert_eq!(sockets[0].local_address, "127.0.0.1");
@@ -605,7 +643,7 @@ mod tests {
 
         assert!(state.new_sockets(&[socket(Some(old_owner.clone()))]).len() == 1);
         let changed = socket(Some(new_owner.clone()));
-        let changes = state.owner_changes(&[changed.clone()]);
+        let changes = state.owner_changes(std::slice::from_ref(&changed));
 
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].previous, Some(old_owner));
@@ -630,7 +668,7 @@ mod tests {
   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
    0: 0100007F:C350 2A000001:01BB 01 00000000:00000000 00:00000000 00000000  1000        0 7777 1 0000000000000000
 ";
-        let connections = parse_proc_net_connections(&raw, "tcp", &owners);
+        let connections = parse_proc_net_connections(raw, "tcp", &owners);
 
         assert_eq!(connections.len(), 1);
         assert_eq!(connections[0].remote_address, "1.0.0.42");
