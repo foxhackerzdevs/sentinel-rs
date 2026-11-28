@@ -24,7 +24,7 @@ use std::{
         Arc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tracing::{info, warn};
 
@@ -158,7 +158,7 @@ fn run(config: SentinelConfig) -> Result<()> {
             }
         }
 
-        thread::sleep(interval);
+        sleep_while_running(&running, interval);
     }
 
     print_event(&SecurityEvent::new(
@@ -169,6 +169,27 @@ fn run(config: SentinelConfig) -> Result<()> {
     ))?;
 
     Ok(())
+}
+
+/// Sleep for up to `total`, waking every 200 ms to notice a shutdown request.
+///
+/// The signal handler runs on its own thread and only flips `running`; a single
+/// `thread::sleep(interval)` would not notice until the whole interval had passed, so
+/// `systemctl stop` could wait out a long polling interval (or hit systemd's SIGKILL
+/// timeout). A `total` too large to represent as a deadline simply sleeps until stopped.
+fn sleep_while_running(running: &AtomicBool, total: Duration) {
+    let slice = Duration::from_millis(200);
+    let deadline = Instant::now().checked_add(total);
+    while running.load(Ordering::SeqCst) {
+        let remaining = match deadline {
+            Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+            None => slice,
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        thread::sleep(remaining.min(slice));
+    }
 }
 
 fn collect_once(config: &SentinelConfig, stateful: bool) -> Result<Vec<SecurityEvent>> {
@@ -326,7 +347,7 @@ fn collect_stateful(
             }
         }
 
-        if let Some(baseline) = baseline.as_deref_mut() {
+        if let Some(baseline) = baseline {
             if config.behavior.learn_new && !baseline.is_empty() {
                 if let Err(error) = baseline.save() {
                     warn!(%error, path = %baseline.path().display(), "failed to persist baseline");
@@ -341,4 +362,69 @@ fn collect_stateful(
 fn print_event(event: &SecurityEvent) -> Result<()> {
     println!("{}", event.to_json_line()?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sleep_while_running;
+    use std::{
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc,
+        },
+        thread,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn sleeps_for_the_requested_time_while_running() {
+        let running = AtomicBool::new(true);
+        let started = Instant::now();
+        sleep_while_running(&running, Duration::from_millis(450));
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(440),
+            "woke early: {elapsed:?}"
+        );
+        assert!(elapsed < Duration::from_secs(3), "overslept: {elapsed:?}");
+    }
+
+    #[test]
+    fn returns_immediately_when_already_stopped() {
+        let running = AtomicBool::new(false);
+        let started = Instant::now();
+        sleep_while_running(&running, Duration::from_secs(3600));
+        assert!(started.elapsed() < Duration::from_millis(100));
+    }
+
+    #[test]
+    fn a_stop_request_interrupts_a_long_sleep() {
+        let running = Arc::new(AtomicBool::new(true));
+        let signal = running.clone();
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            signal.store(false, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        sleep_while_running(&running, Duration::from_secs(3600));
+        stopper.join().unwrap();
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "was not interrupted"
+        );
+    }
+
+    #[test]
+    fn an_unrepresentable_interval_does_not_panic_and_is_still_interruptible() {
+        let running = Arc::new(AtomicBool::new(true));
+        let signal = running.clone();
+        let stopper = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(300));
+            signal.store(false, Ordering::SeqCst);
+        });
+        let started = Instant::now();
+        sleep_while_running(&running, Duration::from_secs(u64::MAX));
+        stopper.join().unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
 }

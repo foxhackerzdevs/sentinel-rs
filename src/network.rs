@@ -281,6 +281,7 @@ fn parse_ipv6(value: &str) -> Option<String> {
         bytes[index] = u8::from_str_radix(hex, 16).ok()?;
     }
 
+    #[allow(clippy::chunks_exact_to_as_chunks)]
     for chunk in bytes.chunks_exact_mut(4) {
         chunk.reverse();
     }
@@ -427,8 +428,9 @@ mod linux {
         owners: &HashMap<u64, crate::process::ProcessInfo>,
         sockets: &mut Vec<SocketInfo>,
     ) -> Result<()> {
-        let raw = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
+        let Some(raw) = read_proc_net_table(&path)? else {
+            return Ok(());
+        };
         sockets.extend(parse_proc_net_sockets(
             &raw,
             protocol,
@@ -445,10 +447,72 @@ mod linux {
         owners: &HashMap<u64, crate::process::ProcessInfo>,
         connections: &mut Vec<ConnectionInfo>,
     ) -> Result<()> {
-        let raw = fs::read_to_string(&path)
-            .with_context(|| format!("failed to read {}", path.display()))?;
+        let Some(raw) = read_proc_net_table(&path)? else {
+            return Ok(());
+        };
         connections.extend(parse_proc_net_connections(&raw, protocol, owners));
         Ok(())
+    }
+
+    /// Read one `/proc/net` table.
+    ///
+    /// The IPv6 tables (`tcp6`, `udp6`) do not exist when the kernel runs with IPv6
+    /// disabled (`ipv6.disable=1`). That means "no IPv6 sockets", not "stop monitoring",
+    /// so a missing IPv6 table yields `None`. A missing IPv4 table is still an error.
+    fn read_proc_net_table(path: &std::path::Path) -> Result<Option<String>> {
+        match fs::read_to_string(path) {
+            Ok(raw) => Ok(Some(raw)),
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name.to_string_lossy().ends_with('6')) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error).with_context(|| format!("failed to read {}", path.display())),
+        }
+    }
+
+    #[cfg(test)]
+    mod proc_net_table_tests {
+        use super::read_proc_net_table;
+        use std::fs;
+
+        fn scratch(tag: &str) -> std::path::PathBuf {
+            let dir =
+                std::env::temp_dir().join(format!("sentinel-rs-{}-{}", tag, std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            dir
+        }
+
+        #[test]
+        fn missing_ipv6_table_means_no_ipv6_sockets() {
+            let dir = scratch("v6");
+            assert!(read_proc_net_table(&dir.join("tcp6")).unwrap().is_none());
+            assert!(read_proc_net_table(&dir.join("udp6")).unwrap().is_none());
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn missing_ipv4_table_is_still_an_error() {
+            let dir = scratch("v4");
+            assert!(read_proc_net_table(&dir.join("tcp")).is_err());
+            assert!(read_proc_net_table(&dir.join("udp")).is_err());
+            let _ = fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn present_table_is_returned() {
+            let dir = scratch("present");
+            fs::write(dir.join("tcp6"), "header\n").unwrap();
+            assert_eq!(
+                read_proc_net_table(&dir.join("tcp6")).unwrap().as_deref(),
+                Some("header\n")
+            );
+            let _ = fs::remove_dir_all(&dir);
+        }
     }
 }
 

@@ -1,5 +1,41 @@
 # Release Notes
 
+## v0.5.2 - Daemon Robustness
+
+This maintenance release fixes failures found by running the daemon under
+hostile and unusual conditions. It does not change the detection-only model.
+
+### Fixed
+
+- Startup no longer fails on hosts without `/proc/net/tcp6` or
+  `/proc/net/udp6` (IPv6 disabled at the kernel level). A missing IPv6 table is
+  treated as having no sockets; a missing IPv4 table is still an error.
+- `SIGTERM` and `SIGHUP` now shut the daemon down cleanly like `Ctrl-C`,
+  including the stop status event. Previously `systemctl stop` killed it
+  without one.
+- A long `interval_seconds` no longer delays shutdown until the interval ends.
+  The polling sleep wakes every 200 ms to check for a stop request, and an
+  interval too large to represent as a deadline no longer risks overflow.
+- Correlation runs once per batch in a single pass instead of once per event.
+  A burst of file events (about 10,000 files) previously made a scan take tens
+  of seconds to minutes, during which no telemetry was collected and the daemon
+  ignored shutdown signals.
+- A correlation that was already reported no longer hides a new, different one
+  while the first is still inside the correlation window.
+- The filesystem watcher queue is bounded (20,000 notifications queued and
+  handled per scan). Overflow is reported as one high-severity `monitor_status`
+  event. Correlation history is bounded at 50,000 events per queue, and only
+  the event kinds correlation reads are retained.
+
+### Tests
+
+- Missing IPv6 tables, and a missing IPv4 table still failing.
+- Interruptible sleep, including an unrepresentable interval.
+- Correlation: an already-reported sequence does not shadow a new one, a
+  30,000-event flood is processed within a time bound, retained history is
+  bounded, and a file flood does not evict process and network history.
+- Filesystem queue overflow counting, one-time reporting and bounded drains.
+
 ## v0.5.1 - Correlation and Behavior Hardening
 
 This maintenance release hardens the v0.5 behavioral pipeline without adding

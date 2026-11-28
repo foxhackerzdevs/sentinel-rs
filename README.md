@@ -123,7 +123,7 @@ Collect one snapshot:
 cargo run -- --config config/sentinel.toml once
 ```
 
-Run continuously until `Ctrl-C`:
+Run continuously until `Ctrl-C`, `SIGTERM` or `SIGHUP` (for example `systemctl stop`). All three shut down cleanly and log a `monitor_status` stop event:
 
 ```bash
 cargo run -- --config config/sentinel.toml run
@@ -213,6 +213,8 @@ If a configured filesystem watch path cannot be opened, `sentinel-rs` logs that 
 - Filesystem event behavior can vary by kernel, filesystem, and watcher backend.
 - Linux `/proc` parsing is intentionally minimal and may be expanded in later phases.
 - Outbound connection visibility and process attribution depend on access to `/proc/net` and `/proc/<pid>/fd`.
+- Hosts with IPv6 disabled at the kernel level have no `/proc/net/tcp6` or `/proc/net/udp6`; a missing IPv6 table is treated as having no sockets.
+- Filesystem event bursts are bounded. At most 20,000 watcher notifications are queued and handled per scan; anything beyond that is dropped and reported as one high-severity `monitor_status` event so the loss is visible. Correlation retains at most 50,000 file events and 50,000 process/network events inside its window, so activity separated by a larger burst may not correlate.
 
 ## Repository Layout
 

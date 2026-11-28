@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SentinelConfig {
     #[serde(default)]
     pub telemetry: TelemetryConfig,
@@ -103,21 +103,6 @@ pub struct BehaviorAllowlistConfig {
 pub struct CorrelationConfig {
     pub enabled: bool,
     pub window_seconds: u64,
-}
-
-impl Default for SentinelConfig {
-    fn default() -> Self {
-        Self {
-            telemetry: TelemetryConfig::default(),
-            process: ProcessConfig::default(),
-            network: NetworkConfig::default(),
-            filesystem: FilesystemConfig::default(),
-            logging: LoggingConfig::default(),
-            baseline: BaselineConfig::default(),
-            behavior: BehaviorConfig::default(),
-            correlation: CorrelationConfig::default(),
-        }
-    }
 }
 
 impl Default for TelemetryConfig {
